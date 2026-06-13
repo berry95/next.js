@@ -59,11 +59,11 @@ impl MergeRestore for CellData {
                     // value is more authoritative than the decoded one.
                     debug_assert!(
                         !matches!(
-                            registry::get_value_type(k.type_id).evictability,
+                            registry::get_value_type(k.type_id()).evictability,
                             Evictability::Always,
                         ),
                         "Found an evictable cell in a task we are restoring into: {}",
-                        registry::get_value_type(k.type_id).ty.name,
+                        registry::get_value_type(k.type_id()).ty.name,
                     );
                 }
             }
@@ -85,12 +85,12 @@ impl DropPartial for CellData {
     /// - `Evictability::Never` — value type holds session-scoped state that must not leave memory
     ///   (`State<>` cells, file watchers, worker pools).
     fn drop_partial(&mut self) -> DropPartialOutcome {
-        self.0.retain(
-            |cell_id, _| match registry::get_value_type(cell_id.type_id).evictability {
+        self.0.retain(|cell_id, _| {
+            match registry::get_value_type(cell_id.type_id()).evictability {
                 Evictability::Always => false,
                 Evictability::Expensive | Evictability::Never => true,
-            },
-        );
+            }
+        });
         if self.0.is_empty() {
             return DropPartialOutcome::Empty;
         }
@@ -158,15 +158,15 @@ impl TurboBincodeEncode for CellData {
         type Group<'a> = (AnyEncodeFn, SmallVec<[(u32, &'a SharedReference); 1]>);
         let mut groups: FxHashMap<ValueTypeId, Group<'_>> = FxHashMap::default();
         for (cell_id, reference) in self.0.iter() {
-            let value_type = registry::get_value_type(cell_id.type_id);
+            let value_type = registry::get_value_type(cell_id.type_id());
             let ValueTypePersistence::Persistable(encode_fn, _) = value_type.persistence else {
                 continue;
             };
             groups
-                .entry(cell_id.type_id)
+                .entry(cell_id.type_id())
                 .or_insert_with(|| (encode_fn, SmallVec::new()))
                 .1
-                .push((cell_id.index, reference));
+                .push((cell_id.index(), reference));
         }
         groups.len().encode(encoder)?;
         for (type_id, (encode_fn, entries)) in &mut groups {
@@ -239,13 +239,7 @@ impl<Context> TurboBincodeDecode<Context> for CellData {
                     slot += 1;
                 }
                 let reference = decode_fn(decoder)?;
-                map.insert(
-                    CellId {
-                        type_id,
-                        index: slot,
-                    },
-                    reference,
-                );
+                map.insert(CellId::new(type_id, slot), reference);
                 slot += 1;
             }
         }
@@ -296,10 +290,7 @@ mod tests {
     struct HashOnlyV(#[allow(dead_code)] u32);
 
     fn cell_of<V: VcValueType>(index: u32) -> CellId {
-        CellId {
-            type_id: V::get_value_type_id(),
-            index,
-        }
+        CellId::new(V::get_value_type_id(), index)
     }
 
     fn dummy_ref() -> SharedReference {
